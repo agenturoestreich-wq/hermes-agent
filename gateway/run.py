@@ -8010,6 +8010,12 @@ class GatewayRunner:
                     )
                 message_text = f"{context_note}\n\n{message_text}"
 
+        if getattr(event, "attachments_metadata", None):
+            from gateway.attachment_context import render_attachments_metadata
+            _att_note = render_attachments_metadata(event.attachments_metadata)
+            if _att_note:
+                message_text = f"{_att_note}\n\n{message_text}"
+
         if getattr(event, "reply_to_text", None) and event.reply_to_message_id:
             # Always inject the reply-to pointer — even when the quoted text
             # already appears in history. The prefix isn't deduplication, it's

@@ -5205,13 +5205,22 @@ class TelegramAdapter(BasePlatformAdapter):
         if msg.caption:
             event.text = self._clean_bot_trigger_text(msg.caption)
         
-        # Inbound-attachment ingress: surface attachment metadata at the platform edge --
-        # observe-only, metadata only, BEFORE any content download or model-context
-        # inclusion. Generic ``attachment:ingress`` hook; no-op without a registered listener.
+        # Inbound-attachment ingress. Default-OFF: unless M5T is explicitly activated AND a
+        # handler is registered, this stays observe-only (metadata only, before any download
+        # or model-context inclusion) and the raw document flows through the normal path
+        # unchanged. When activated and a handler returns a decision, the opaque_payload
+        # reference is attached to the event as structured metadata and the raw local file is
+        # suppressed from the model context (fail-closed -- never a silent fallback to the raw file).
+        _m5t_suppress_document = False
         if msg.document is not None:
             from gateway.attachment_ingress import (
                 AttachmentIngressContext,
                 emit_attachment_ingress,
+            )
+            from gateway.attachment_context import (
+                apply_ingest_to_event,
+                collect_ingest_decision,
+                is_attachment_ingress_enabled,
             )
             _doc = msg.document
             _ingress_ctx = AttachmentIngressContext(
@@ -5232,7 +5241,15 @@ class TelegramAdapter(BasePlatformAdapter):
                 file_unique_id=_doc.file_unique_id,
                 caption=msg.caption,
             ).to_dict()
-            await emit_attachment_ingress(self._hook_registry, _ingress_ctx)
+            if is_attachment_ingress_enabled():
+                _ingest_result = await collect_ingest_decision(
+                    self._hook_registry, _ingress_ctx
+                )
+                _ingest_app = apply_ingest_to_event(event, _ingest_result, enabled=True)
+                _m5t_suppress_document = _ingest_app.suppress_raw
+            else:
+                # observe-only (unchanged behaviour when M5T is not activated)
+                await emit_attachment_ingress(self._hook_registry, _ingress_ctx)
 
         # Handle stickers: describe via vision tool with caching
         if msg.sticker:
@@ -5317,7 +5334,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 logger.warning("[Telegram] Failed to cache video: %s", e, exc_info=True)
 
         # Download document files to cache for agent processing
-        elif msg.document:
+        elif msg.document and not _m5t_suppress_document:
             doc = msg.document
             try:
                 # Determine file extension
@@ -5473,6 +5490,7 @@ class TelegramAdapter(BasePlatformAdapter):
         else:
             existing.media_urls.extend(event.media_urls)
             existing.media_types.extend(event.media_types)
+            existing.attachments_metadata.extend(event.attachments_metadata)
             if event.text:
                 existing.text = self._merge_caption(existing.text, event.text)
 
