@@ -5205,6 +5205,35 @@ class TelegramAdapter(BasePlatformAdapter):
         if msg.caption:
             event.text = self._clean_bot_trigger_text(msg.caption)
         
+        # Inbound-attachment ingress: surface attachment metadata at the platform edge --
+        # observe-only, metadata only, BEFORE any content download or model-context
+        # inclusion. Generic ``attachment:ingress`` hook; no-op without a registered listener.
+        if msg.document is not None:
+            from gateway.attachment_ingress import (
+                AttachmentIngressContext,
+                emit_attachment_ingress,
+            )
+            _doc = msg.document
+            _ingress_ctx = AttachmentIngressContext(
+                platform="telegram",
+                attachment_kind="document",
+                user_id=str(msg.from_user.id) if msg.from_user else None,
+                chat_id=str(msg.chat.id) if msg.chat else None,
+                message_id=str(msg.message_id),
+                update_id=str(update.update_id) if update.update_id is not None else None,
+                reply_to_message_id=(
+                    str(msg.reply_to_message.message_id) if msg.reply_to_message else None
+                ),
+                media_group_id=msg.media_group_id,
+                original_filename=_doc.file_name,
+                media_type=_doc.mime_type,
+                declared_size_bytes=_doc.file_size,
+                file_id=_doc.file_id,
+                file_unique_id=_doc.file_unique_id,
+                caption=msg.caption,
+            ).to_dict()
+            await emit_attachment_ingress(self._hook_registry, _ingress_ctx)
+
         # Handle stickers: describe via vision tool with caching
         if msg.sticker:
             await self._handle_sticker(msg, event)

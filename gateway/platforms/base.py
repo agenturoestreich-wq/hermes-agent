@@ -1516,6 +1516,7 @@ class BasePlatformAdapter(ABC):
         self.config = config
         self.platform = platform
         self._message_handler: Optional[MessageHandler] = None
+        self._hook_registry: Any = None
         self._running = False
         self._fatal_error_code: Optional[str] = None
         self._fatal_error_message: Optional[str] = None
@@ -1770,6 +1771,12 @@ class BasePlatformAdapter(ABC):
         an optional response string.
         """
         self._message_handler = handler
+
+    def set_hook_registry(self, registry: Any) -> None:
+        """Wire the gateway hook registry so this adapter can emit lifecycle/ingress
+        hooks. Optional: when unset, hook emission is a no-op and behaviour is unchanged.
+        """
+        self._hook_registry = registry
 
     def set_busy_session_handler(self, handler: Optional[Callable[[MessageEvent, str], Awaitable[bool]]]) -> None:
         """Set an optional handler for messages arriving during active sessions."""

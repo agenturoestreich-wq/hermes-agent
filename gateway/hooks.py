@@ -15,6 +15,8 @@ Events:
   - agent:step          -- Each turn in the tool-calling loop
   - agent:end           -- Agent finishes processing
   - command:*           -- Any slash command executed (wildcard match)
+  - attachment:ingress  -- Inbound attachment detected at a platform edge (metadata
+                          only, before any download/model-context inclusion). Observe-only.
 
 Errors in hooks are caught and logged but never block the main pipeline.
 """
