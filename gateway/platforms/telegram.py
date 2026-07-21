@@ -5245,8 +5245,19 @@ class TelegramAdapter(BasePlatformAdapter):
                 _ingest_result = await collect_ingest_decision(
                     self._hook_registry, _ingress_ctx
                 )
-                _ingest_app = apply_ingest_to_event(event, _ingest_result, enabled=True)
-                _m5t_suppress_document = _ingest_app.suppress_raw
+                if _ingest_result is None:
+                    # M5T-5b §8: the activated path never silently falls back to the raw
+                    # document; a missing decision (handler absent/failed) is fail-closed.
+                    event.attachments_metadata.append({
+                        "attachment_type": "opaque_payload",
+                        "registration_status": "failed",
+                        "error_code": "INGRESS_UNAVAILABLE",
+                        "source": "telegram",
+                    })
+                    _m5t_suppress_document = True
+                else:
+                    _ingest_app = apply_ingest_to_event(event, _ingest_result, enabled=True)
+                    _m5t_suppress_document = _ingest_app.suppress_raw
             else:
                 # observe-only (unchanged behaviour when M5T is not activated)
                 await emit_attachment_ingress(self._hook_registry, _ingress_ctx)
