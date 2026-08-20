@@ -3849,6 +3849,43 @@ class GatewayRunner:
             )
         return scheduled
 
+    def _register_attachment_ingress_if_enabled(self, adapter) -> None:
+        """M5T-5b: register the trusted attachment-ingress handler for Telegram when M5T is
+        activated. Default-off; idempotent across reloads; never a second consumer. Any wiring
+        error is logged and leaves attachments fail-closed (never the raw file).
+        """
+        try:
+            from gateway.attachment_context import is_attachment_ingress_enabled
+            if not is_attachment_ingress_enabled():
+                return
+            from gateway.platforms.base import Platform
+            if getattr(adapter, "platform", None) != Platform.TELEGRAM:
+                return
+            from gateway.attachment_live_wiring import (
+                create_live_attachment_handler,
+                register_attachment_ingress,
+            )
+            _allow = os.environ.get("TELEGRAM_ALLOWED_USERS", "")
+            allowed = {u.strip() for u in _allow.split(",") if u.strip()}
+            _cfg_allow = getattr(getattr(adapter, "config", None), "allowed_users", None)
+            if _cfg_allow:
+                allowed |= {str(u) for u in _cfg_allow}
+            handler = create_live_attachment_handler(
+                bot_provider=(lambda a=adapter: getattr(a, "_bot", None)
+                              or (a._app.bot if getattr(a, "_app", None) else None)),
+                allowed_user_ids=allowed,
+                cli_path=os.environ.get("HERMES_EXECUTOR_INGRESS_CLI",
+                                        os.path.expanduser("~/.local/bin/hermes-executor-payload-ingress")),
+                payload_lib=os.environ.get("HX_PAYLOAD_LIB",
+                                           os.path.expanduser("~/.local/lib/hermes-executor-entry")),
+                state_dir=os.environ.get("HERMES_EXECUTOR_STATE",
+                                         os.path.expanduser("~/.local/state/hermes-executor")),
+            )
+            if register_attachment_ingress(self.hooks, handler):
+                logger.info("[attachment:ingress] live handler registered (M5T enabled)")
+        except Exception as e:
+            logger.error("[attachment:ingress] wiring failed; attachments fail-closed: %s", e)
+
     async def start(self) -> bool:
         """
         Start the gateway and all configured platform adapters.
@@ -4128,6 +4165,8 @@ class GatewayRunner:
             
             # Set up message + fatal error handlers
             adapter.set_message_handler(self._handle_message)
+            adapter.set_hook_registry(self.hooks)
+            self._register_attachment_ingress_if_enabled(adapter)
             adapter.set_fatal_error_handler(self._handle_adapter_fatal_error)
             adapter.set_session_store(self.session_store)
             adapter.set_busy_session_handler(self._handle_active_session_busy_message)
@@ -8008,6 +8047,12 @@ class GatewayRunner:
                         f"Ask the user what they'd like you to do with it.]"
                     )
                 message_text = f"{context_note}\n\n{message_text}"
+
+        if getattr(event, "attachments_metadata", None):
+            from gateway.attachment_context import render_attachments_metadata
+            _att_note = render_attachments_metadata(event.attachments_metadata)
+            if _att_note:
+                message_text = f"{_att_note}\n\n{message_text}"
 
         if getattr(event, "reply_to_text", None) and event.reply_to_message_id:
             # Always inject the reply-to pointer — even when the quoted text

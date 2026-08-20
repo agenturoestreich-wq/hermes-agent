@@ -5205,6 +5205,63 @@ class TelegramAdapter(BasePlatformAdapter):
         if msg.caption:
             event.text = self._clean_bot_trigger_text(msg.caption)
         
+        # Inbound-attachment ingress. Default-OFF: unless M5T is explicitly activated AND a
+        # handler is registered, this stays observe-only (metadata only, before any download
+        # or model-context inclusion) and the raw document flows through the normal path
+        # unchanged. When activated and a handler returns a decision, the opaque_payload
+        # reference is attached to the event as structured metadata and the raw local file is
+        # suppressed from the model context (fail-closed -- never a silent fallback to the raw file).
+        _m5t_suppress_document = False
+        if msg.document is not None:
+            from gateway.attachment_ingress import (
+                AttachmentIngressContext,
+                emit_attachment_ingress,
+            )
+            from gateway.attachment_context import (
+                apply_ingest_to_event,
+                collect_ingest_decision,
+                is_attachment_ingress_enabled,
+            )
+            _doc = msg.document
+            _ingress_ctx = AttachmentIngressContext(
+                platform="telegram",
+                attachment_kind="document",
+                user_id=str(msg.from_user.id) if msg.from_user else None,
+                chat_id=str(msg.chat.id) if msg.chat else None,
+                message_id=str(msg.message_id),
+                update_id=str(update.update_id) if update.update_id is not None else None,
+                reply_to_message_id=(
+                    str(msg.reply_to_message.message_id) if msg.reply_to_message else None
+                ),
+                media_group_id=msg.media_group_id,
+                original_filename=_doc.file_name,
+                media_type=_doc.mime_type,
+                declared_size_bytes=_doc.file_size,
+                file_id=_doc.file_id,
+                file_unique_id=_doc.file_unique_id,
+                caption=msg.caption,
+            ).to_dict()
+            if is_attachment_ingress_enabled():
+                _ingest_result = await collect_ingest_decision(
+                    self._hook_registry, _ingress_ctx
+                )
+                if _ingest_result is None:
+                    # M5T-5b §8: the activated path never silently falls back to the raw
+                    # document; a missing decision (handler absent/failed) is fail-closed.
+                    event.attachments_metadata.append({
+                        "attachment_type": "opaque_payload",
+                        "registration_status": "failed",
+                        "error_code": "INGRESS_UNAVAILABLE",
+                        "source": "telegram",
+                    })
+                    _m5t_suppress_document = True
+                else:
+                    _ingest_app = apply_ingest_to_event(event, _ingest_result, enabled=True)
+                    _m5t_suppress_document = _ingest_app.suppress_raw
+            else:
+                # observe-only (unchanged behaviour when M5T is not activated)
+                await emit_attachment_ingress(self._hook_registry, _ingress_ctx)
+
         # Handle stickers: describe via vision tool with caching
         if msg.sticker:
             await self._handle_sticker(msg, event)
@@ -5288,7 +5345,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 logger.warning("[Telegram] Failed to cache video: %s", e, exc_info=True)
 
         # Download document files to cache for agent processing
-        elif msg.document:
+        elif msg.document and not _m5t_suppress_document:
             doc = msg.document
             try:
                 # Determine file extension
@@ -5444,6 +5501,7 @@ class TelegramAdapter(BasePlatformAdapter):
         else:
             existing.media_urls.extend(event.media_urls)
             existing.media_types.extend(event.media_types)
+            existing.attachments_metadata.extend(event.attachments_metadata)
             if event.text:
                 existing.text = self._merge_caption(existing.text, event.text)
 
