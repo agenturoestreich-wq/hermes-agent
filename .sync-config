@@ -1,0 +1,4 @@
+# SYNO_BASE noch nicht gesetzt — Synology-Mirror-Pfad bei Gelegenheit nachtragen:
+# SYNO_BASE="/Volumes/02_Kunden/<KÜRZEL>/<JAHR><KÜRZEL><NUM>_<Name>"
+SECRETS_DIR=".private"
+MOVE_ROOT_GLOBS="*.mp4 *.MP4 *.mov *.MOV"
